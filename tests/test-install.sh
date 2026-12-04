@@ -24,7 +24,7 @@ sed -i \
 grep -q '/boot/config/\|/proc/cmdline' "$work/install.sh" && { echo "install script still references host paths" >&2; exit 1; }
 
 mkdir -p "$work/bin"
-for command in modprobe logger notify python3 uname modinfo; do
+for command in modprobe logger notify python3 uname modinfo dmesg; do
   printf '#!/bin/bash\necho "%s $*" >> "%s/calls"\n' "$command" "$work" > "$work/bin/$command"
 done
 cat >> "$work/bin/uname" <<'SH'
@@ -34,6 +34,13 @@ cat >> "$work/bin/modinfo" <<'SH'
 echo "6.18.58-Unraid SMP preempt mod_unload"
 SH
 printf 'exit "${PYTHON_EXIT:-0}"\n' >> "$work/bin/python3"
+cat >> "$work/bin/dmesg" <<'SH'
+if [[ "${UNLOCK_CONFIRMED:-0}" == 1 ]]; then
+  echo '[ 12.3] pci 0000:0a:00.0: gpu_unlock: unlocked'
+elif [[ "${UNLOCK_CONFIRMED:-0}" == 2 ]]; then
+  echo '[ 12.3] pci 0000:0a:00.0: gpu_unlock: unlocked state could not be verified'
+fi
+SH
 chmod +x "$work/bin/"*
 
 run() {  # run CMDLINE [module present: 1/0] [managed installation: 1/0]
@@ -81,6 +88,7 @@ grep -q '^notify ' "$work/calls"
 PYTHON_EXIT=1 run 'initrd=/bzroot' 1
 [[ $status -ne 0 ]]
 ! grep -q early-load "$work/calls"
+grep -q '^notify .*GPU Unlock setup failed.*-i warning' "$work/calls"
 
 # Managed install with target removed: retain registration even if repair fails.
 PYTHON_EXIT=1 run 'initrd=/bzroot' 1 1
@@ -95,16 +103,36 @@ run 'initrd=/bzroot' 0 1
 grep -q '^notify ' "$work/calls"
 ! grep -q '^modprobe' "$work/calls"
 
-# Managed install with target removed and successful repair: loader runs.
+# Managed install with target removed and successful repair: pending, no loader.
 run 'initrd=/bzroot' 1 1
 [[ $status -eq 0 ]]
-grep -q early-load "$work/calls"
-grep -q '^notify ' "$work/calls"
+! grep -q early-load "$work/calls"
+grep -q '^notify .*GPU Unlock pending restart.*-i normal' "$work/calls"
+! grep -q '^notify .* -i warning' "$work/calls"
 
-# Normal configured boot: loader runs, no warnings.
+# Fresh successful install also reports pending restart, not failure.
+run 'initrd=/bzroot' 1
+[[ $status -eq 0 ]]
+! grep -q early-load "$work/calls"
+grep -q '^notify .*GPU Unlock pending restart.*-i normal' "$work/calls"
+
+# Configured boot without positive kernel evidence cannot claim success.
 run "$configured" 1
 [[ $status -eq 0 ]]
 grep -q early-load "$work/calls"
-! grep -q '^notify ' "$work/calls"
+grep -q '^notify .*GPU Unlock activation not confirmed.*-i warning' "$work/calls"
+! grep -q '^notify .*GPU Unlock confirmed at boot' "$work/calls"
+
+# A partial match must not count as positive evidence.
+UNLOCK_CONFIRMED=2 run "$configured" 1
+[[ $status -eq 0 ]]
+grep -q '^notify .*GPU Unlock activation not confirmed.*-i warning' "$work/calls"
+! grep -q '^notify .*GPU Unlock confirmed at boot' "$work/calls"
+
+# Positive evidence is explicitly limited to this boot.
+UNLOCK_CONFIRMED=1 run "$configured" 1
+[[ $status -eq 0 ]]
+grep -q '^notify .*GPU Unlock confirmed at boot.*-i normal' "$work/calls"
+! grep -q '^notify .* -i warning' "$work/calls"
 
 echo 'Plugin install fail-safe checks passed (sandboxed).'

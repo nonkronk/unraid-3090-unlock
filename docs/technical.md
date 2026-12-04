@@ -153,9 +153,15 @@ Unraid moves a plugin whose install script fails at boot to
 `/boot/config/plugins-error`. On a boot entry this plugin configured, NVIDIA
 autoload is blacklisted, so losing the plugin would leave the GPU without a
 driver on later boots and make the uninstaller unreachable. The install script
-therefore never fails when `gpu_unlock.targets=` is on the running command line:
-it loads the normal NVIDIA driver, posts an Unraid notification and exits 0.
-It still refuses (exit 1) on a fresh installation that cannot be completed.
+therefore preserves registration when `gpu_unlock.targets=` is on the running
+command line or a managed installation has both its ownership marker and rollback
+record. On a configured boot it attempts normal NVIDIA initialization when
+necessary. It still refuses (exit 1) on a fresh installation that cannot be
+completed. A successful configuration without the running boot target reports
+**GPU Unlock pending restart** at normal severity and skips the early loader.
+On a configured boot, a positive upstream kernel log message is required to
+report **GPU Unlock confirmed at boot**; otherwise activation is unconfirmed.
+Boot-time confirmation is not a live status check after suspend.
 `tests/test-install.sh` exercises these paths in a sandbox.
 
 ## Releasing

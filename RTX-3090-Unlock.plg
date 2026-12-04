@@ -1,11 +1,18 @@
 <?xml version="1.0" standalone="yes"?>
 <PLUGIN name="RTX-3090-Unlock"
         author="nonkronk"
-        version="2026.12.04"
+        version="2026.12.04a"
         pluginURL="https://raw.githubusercontent.com/nonkronk/unraid-3090-unlock/main/RTX-3090-Unlock.plg"
         support="https://github.com/nonkronk/unraid-3090-unlock/issues"
         icon="RTX-3090-Unlock.png">
   <CHANGES>
+    ###2026.12.04a
+    - Report a successful install awaiting restart as an informational
+      "GPU Unlock pending restart" notification, not an activation failure.
+    - Distinguish setup errors from an unconfirmed boot-time unlock.
+    - Confirm boot-time unlock only with positive kernel log evidence;
+      a loaded module or working NVIDIA driver alone is not proof.
+
     ###2026.12.04
     - Repair owned boot configuration drift, including a missing GPU Unlock
       target, while preserving unrelated current options and rollback safety.
@@ -174,20 +181,28 @@ managed_install=0
 if [ -f "$root/enabled" ] && [ -s "$root/boot-setup.json" ]; then
   managed_install=1
 fi
-warn() {
-  echo "$tag: $*" >&2
-  logger -t "$tag" -- "$*" 2>/dev/null || true
-  if [ -x "$notify" ]; then
-    "$notify" -e "RTX 3090 Unlock" -s "GPU Unlock not active" -d "$*" -i warning >/dev/null 2>&1 || true
+report() {
+  local severity="$1" subject="$2" detail="$3"
+  if [ "$severity" = normal ]; then
+    echo "$tag: $detail"
+  else
+    echo "$tag: $detail" >&2
   fi
+  logger -t "$tag" -- "$detail" 2>/dev/null || true
+  if [ -x "$notify" ]; then
+    "$notify" -e "RTX 3090 Unlock" -s "$subject" -d "$detail" -i "$severity" >/dev/null 2>&1 || true
+  fi
+}
+warn() {
+  report warning "GPU Unlock setup issue" "$*"
 }
 normal_driver() {
   if [ "$configured_boot" = 1 ] && [ ! -d /sys/module/nvidia ]; then
-    modprobe nvidia || warn "NVIDIA fallback failed; boot the 'Unraid OS (No GPU Unlock)' entry or restore the Syslinux backup"
+    modprobe nvidia || report alert "NVIDIA driver initialization failed" "NVIDIA fallback failed; boot the 'Unraid OS (No GPU Unlock)' entry or restore the Syslinux backup"
   fi
 }
 give_up() {
-  warn "$1"
+  report warning "GPU Unlock setup failed" "$1"
   normal_driver
   if [ "$configured_boot" = 1 ] || [ "$managed_install" = 1 ]; then
     exit 0
@@ -204,12 +219,11 @@ if { [ ! -s "$module" ] || [ "${vermagic%% *}" != "$kernel" ]; } &&
   # verify one from the published module manifest before giving up; this
   # runs at the same point prepare-firmware.sh already does its own network
   # work below, so it carries the same timing assumptions.
-  python3 "$root/runtime/module-manager.py" --root "$root" ensure --kernel "$kernel" ||
-    warn "no gpu_unlock module available yet for kernel $kernel (see module-manager.py's output above for why); NVIDIA runs locked until one is published or you stage one yourself"
+  python3 "$root/runtime/module-manager.py" --root "$root" ensure --kernel "$kernel" || true
   vermagic=$(modinfo -F vermagic "$module" 2>/dev/null || true)
 fi
 if [ ! -s "$module" ] || [ "${vermagic%% *}" != "$kernel" ]; then
-  give_up "no gpu_unlock module for kernel $kernel; NVIDIA runs locked. Build one with scripts/build-local.sh and stage it in $root/payload/$kernel/"
+  give_up "no gpu_unlock module for kernel $kernel; Unlock cannot be prepared for this kernel. Build one with scripts/build-local.sh and stage it in $root/payload/$kernel/"
 fi
 if [ ! -f "$root/runtime/prepare-firmware.sh" ] ||
    ! bash "$root/runtime/prepare-firmware.sh"; then
@@ -225,12 +239,20 @@ if [ ! -f "$root/runtime/configure-boot.py" ] ||
     give_up "boot configuration validation failed; boot options not changed (see boot setup error above)"
   fi
 elif [ "$configured_boot" = 0 ]; then
-  warn "GPU Unlock boot options prepared; restart required for activation"
+  report normal "GPU Unlock pending restart" "Plugin installed; boot options prepared. Restart into the default Unraid OS entry to attempt activation. The running GPU has not been changed."
+  exit 0
 fi
 if [ -f "$root/runtime/early-load.sh" ]; then
   bash "$root/runtime/early-load.sh" || normal_driver
+  # The upstream success message is evidence for this boot, not a live
+  # measurement (e.g. an S3 resume can reset the GPU).
+  if dmesg 2>/dev/null | grep -E 'gpu_unlock: unlocked[[:space:]]*$' >/dev/null; then
+    report normal "GPU Unlock confirmed at boot" "Kernel log confirms at least one GPU was unlocked during this boot. This is not a live status check after suspend."
+  else
+    report warning "GPU Unlock activation not confirmed" "No positive GPU Unlock kernel log evidence for this boot. Check the system log and /var/log/gpu-unlock-unraid.log for the reason."
+  fi
 else
-  warn "early loader missing; initializing normal NVIDIA"
+  report warning "GPU Unlock loader unavailable" "Early loader missing; attempting normal NVIDIA initialization."
   normal_driver
 fi
 exit 0
