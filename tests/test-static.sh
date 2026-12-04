@@ -43,6 +43,7 @@ loader = actions[0].findtext("INLINE") or ""
 assert "prepare-firmware.sh" in loader
 assert "configure-boot.py" in loader
 assert 'if [ ! -f "$root/enabled" ]' not in loader
+assert '"$managed_install" = 1' in loader
 assert "bash \"$root/runtime/early-load.sh\"" in loader
 removal = actions[1].findtext("INLINE") or ""
 assert 'python3 "$root/runtime/configure-boot.py" --disable' in removal

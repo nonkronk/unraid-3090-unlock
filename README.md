@@ -58,6 +58,17 @@ The requirements file pulls the CUDA build of PyTorch; plain `pip install torch`
 - **Unraid OS updates:** a new kernel needs a matching module. At boot, the plugin first tries to fetch and verify one for the running kernel from this project's published module manifest (see [Technical details](docs/technical.md#published-modules)); if none is published yet, or the module ever fails to finish loading, it falls back to the normal NVIDIA driver and shows a *GPU Unlock not active* notification instead of leaving the boot entry unusable.
 - **NVIDIA driver version:** unrelated to the above. The plugin extracts one pinned firmware blob from an NVIDIA release purely as a source of bytes (nothing from it is installed or run); it does not require, install, or pin the NVIDIA driver version actually running on your server, which stays entirely managed by the NVIDIA Driver plugin.
 
+## Boot parameter changes
+
+If another tool edits the default Syslinux boot parameters, a plugin install/update
+reconciles the owned boot entry and restores a missing GPU Unlock target. It preserves
+unrelated current boot options and pre-existing NVIDIA blacklist entries, refreshes
+the owned recovery entry and uninstall record, and saves the previous configuration
+and rollback record. This requires an existing enabled ownership marker and an
+unchanged recovery entry; ambiguous targets or externally edited recovery entries
+are rejected rather than overwritten. Restart to apply the repaired boot settings.
+If Unraid moved the plugin to Failed Plugins, reinstall using the plugin URL above.
+
 ## Uninstall
 
 Remove the plugin under **Plugins → Installed Plugins**, then restart. The uninstaller restores the boot options it manages or refuses removal if the configuration changed unexpectedly. Fresh Syslinux installations receive a separate **Unraid OS (No GPU Unlock)** boot entry; adopted manual setups do not.

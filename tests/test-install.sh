@@ -21,7 +21,7 @@ sed -i \
   -e "s#/sys/module/nvidia#$work/sys-nvidia#g" \
   -e "s#/usr/local/emhttp/webGui/scripts/notify#$work/bin/notify#g" \
   "$work/install.sh"
-grep -q '/boot\|/proc/' "$work/install.sh" && { echo "install script still references host paths" >&2; exit 1; }
+grep -q '/boot/config/\|/proc/cmdline' "$work/install.sh" && { echo "install script still references host paths" >&2; exit 1; }
 
 mkdir -p "$work/bin"
 for command in modprobe logger notify python3 uname modinfo; do
@@ -36,7 +36,7 @@ SH
 printf 'exit "${PYTHON_EXIT:-0}"\n' >> "$work/bin/python3"
 chmod +x "$work/bin/"*
 
-run() {  # run CMDLINE [module present: 1/0]
+run() {  # run CMDLINE [module present: 1/0] [managed installation: 1/0]
   rm -rf "$work/flash" "$work/calls"
   touch "$work/calls"
   printf '%s\n' "$1" > "$work/cmdline"
@@ -44,6 +44,10 @@ run() {  # run CMDLINE [module present: 1/0]
   printf 'exit 0\n' > "$work/flash/runtime/prepare-firmware.sh"
   printf 'echo early-load >> "%s/calls"\n' "$work" > "$work/flash/runtime/early-load.sh"
   : > "$work/flash/runtime/configure-boot.py"
+  if [[ "${3:-0}" == 1 ]]; then
+    touch "$work/flash/enabled"
+    echo '{}' > "$work/flash/boot-setup.json"
+  fi
   if [[ "$2" == 1 ]]; then
     mkdir -p "$work/flash/payload/6.18.58-Unraid"
     echo ko > "$work/flash/payload/6.18.58-Unraid/gpu_unlock.ko"
@@ -77,6 +81,25 @@ grep -q '^notify ' "$work/calls"
 PYTHON_EXIT=1 run 'initrd=/bzroot' 1
 [[ $status -ne 0 ]]
 ! grep -q early-load "$work/calls"
+
+# Managed install with target removed: retain registration even if repair fails.
+PYTHON_EXIT=1 run 'initrd=/bzroot' 1 1
+[[ $status -eq 0 ]]
+grep -q '^notify ' "$work/calls"
+! grep -q early-load "$work/calls"
+! grep -q '^modprobe' "$work/calls"
+
+# Managed install with no matching module: retain registration.
+run 'initrd=/bzroot' 0 1
+[[ $status -eq 0 ]]
+grep -q '^notify ' "$work/calls"
+! grep -q '^modprobe' "$work/calls"
+
+# Managed install with target removed and successful repair: loader runs.
+run 'initrd=/bzroot' 1 1
+[[ $status -eq 0 ]]
+grep -q early-load "$work/calls"
+grep -q '^notify ' "$work/calls"
 
 # Normal configured boot: loader runs, no warnings.
 run "$configured" 1

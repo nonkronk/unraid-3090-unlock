@@ -126,6 +126,92 @@ def write_atomic(destination: Path, content: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def reconcile_owned_entry(cfg: Path, plugin_root: Path, lines: list[str],
+                          start: int, end: int, idx: int, match: re.Match,
+                          cards: list[str]) -> str:
+    """Repair drift only in a previously owned, still-enabled boot entry."""
+    record_file = plugin_root / "boot-setup.json"
+    previous = record_file.read_text()
+    saved = json.loads(previous)
+    prefix, options, newline = match.groups()
+    current = "".join(lines)
+    recovery = saved["recovery_block"]
+    recovery_count = sum(1 for line in lines
+                         if (label := LABEL_RE.match(line)) and label.group(1) == RECOVERY_LABEL)
+    if recovery and (recovery_count != 1 or current.count(recovery) != 1):
+        raise SetupError("Recorded fallback boot entry changed")
+    if recovery:
+        rstart, rend = find_entry(lines, RECOVERY_LABEL)
+        actual = "".join(lines[rstart:rend]).rstrip("\r\n")
+        if actual != recovery.strip("\r\n"):
+            raise SetupError("Recorded fallback boot entry changed")
+    if not recovery and recovery_count:
+        raise SetupError("Unowned fallback boot entry")
+    old_targets = TARGET_RE.findall(saved["configured_append"])
+    targets = TARGET_RE.findall(options)
+    if len(old_targets) != 1 or len(targets) > 1:
+        raise SetupError("Ambiguous recorded or current GPU Unlock target")
+    card = targets[0] if targets else old_targets[0]
+    if not configured_target_valid(card, cards):
+        raise SetupError("GPU Unlock target does not match host-managed NVIDIA GPUs")
+    if options == saved["configured_append"]:
+        names = BLACKLIST_RE.findall(options)
+        if len(names) != 1 or not all(n in names[0].split(",") for n in DRIVER_IDS):
+            raise SetupError("Existing GPU Unlock boot line lacks NVIDIA blacklist")
+        (plugin_root / "enabled").touch(exist_ok=True)
+        return "GPU Unlock boot entry already configured; left unchanged"
+    if not (plugin_root / "enabled").is_file():
+        raise SetupError("Boot options changed without an enabled ownership marker")
+
+    # Retain current unrelated options and NVIDIA blacklist entries that were
+    # present before the plugin took ownership. Strip only plugin-added names.
+    before = BLACKLIST_RE.findall(saved["original_append"])
+    now = BLACKLIST_RE.findall(options)
+    if len(before) > 1 or len(now) > 1:
+        raise SetupError("Multiple modprobe.blacklist arguments; edit manually")
+    prior_names = set(before[0].split(",")) if before else set()
+    normal = TARGET_RE.sub("", options, count=1)
+    if now:
+        retained = [n for n in now[0].split(",") if n and
+                    (n not in DRIVER_IDS or n in prior_names)]
+        normal = BLACKLIST_RE.sub(
+            "modprobe.blacklist=" + ",".join(retained) if retained else "",
+            normal, count=1)
+    normal = " ".join(normal.split())
+    updated = merge_options(normal, card)
+    lines[idx] = prefix + updated + (newline or "\n")
+    content = "".join(lines)
+    if recovery:
+        kernel_lines = [line for line in lines[start:end]
+                        if re.match(r"^\s*kernel\s+", line, re.I)]
+        if len(kernel_lines) != 1:
+            raise SetupError("Unexpected default kernel syntax")
+        new_recovery = ("\nlabel " + RECOVERY_LABEL + "\n" +
+                        kernel_lines[0].rstrip("\r\n") + "\n" +
+                        prefix + normal + "\n")
+        content = content.replace(recovery, new_recovery, 1)
+    else:
+        new_recovery = ""
+
+    backup = cfg.with_name("syslinux.cfg.before-gpu-unlock-reconcile-" +
+                           datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f"))
+    with backup.open("x", encoding="utf-8") as out:
+        out.write(current)
+        out.flush()
+        os.fsync(out.fileno())
+    next_record = dict(saved, backup=str(backup), original_append=normal,
+                       configured_append=updated, recovery_block=new_recovery)
+    # Retain the previous rollback record as well as the full boot snapshot.
+    write_atomic(backup.with_suffix(".json"), previous)
+    write_atomic(record_file, json.dumps(next_record) + "\n")
+    try:
+        write_atomic(cfg, content)
+    except OSError:
+        write_atomic(record_file, previous)
+        raise
+    return "Reconciled GPU Unlock boot options; restart required"
+
+
 def configure(cfg: Path, pci_root: Path, plugin_root: Path) -> str:
     cards = host_gpu_addresses(pci_root)
     card = "all"
@@ -139,6 +225,10 @@ def configure(cfg: Path, pci_root: Path, plugin_root: Path) -> str:
         raise SetupError("Missing Syslinux append")
     prefix, options, newline = match.groups()
     target = TARGET_RE.findall(options)
+    record_file = plugin_root / "boot-setup.json"
+    if record_file.is_file():
+        return reconcile_owned_entry(cfg, plugin_root, lines, start, end,
+                                     line_idx, match, cards)
     if target:
         if len(target) != 1 or not configured_target_valid(target[0], cards):
             raise SetupError("Existing GPU Unlock target does not match host-managed NVIDIA GPUs")
@@ -146,17 +236,6 @@ def configure(cfg: Path, pci_root: Path, plugin_root: Path) -> str:
         if len(names) != 1 or not all(n in names[0].split(",") for n in DRIVER_IDS):
             raise SetupError("Existing GPU Unlock boot line lacks NVIDIA blacklist")
         marker = plugin_root / "enabled"
-        record_file = plugin_root / "boot-setup.json"
-        if record_file.is_file():
-            saved = json.loads(record_file.read_text())
-            if saved["configured_append"] != options:
-                raise SetupError("Current boot options differ from rollback record")
-            recovery = saved.get("recovery_block", "")
-            if recovery and "".join(lines).count(recovery) != 1:
-                raise SetupError("Recorded fallback boot entry changed")
-            marker.touch(exist_ok=True)
-            return "GPU Unlock boot entry already configured; left unchanged"
-
         legacy = plugin_root.parent / "00-gpu-unlock"
         legacy_record = legacy / "boot-setup.json"
         if legacy_record.is_file() and (legacy / "enabled").is_file():

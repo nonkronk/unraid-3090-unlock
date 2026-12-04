@@ -1,11 +1,20 @@
 <?xml version="1.0" standalone="yes"?>
 <PLUGIN name="RTX-3090-Unlock"
         author="nonkronk"
-        version="2026.11.25"
+        version="2026.12.04"
         pluginURL="https://raw.githubusercontent.com/nonkronk/unraid-3090-unlock/main/RTX-3090-Unlock.plg"
         support="https://github.com/nonkronk/unraid-3090-unlock/issues"
         icon="RTX-3090-Unlock.png">
   <CHANGES>
+    ###2026.12.04
+    - Repair owned boot configuration drift, including a missing GPU Unlock
+      target, while preserving unrelated current options and rollback safety.
+    - Keep previously managed installations registered when validation or
+      payload setup fails, even if the current boot lacks the unlock target.
+      A genuine first-time install still reports failure.
+    - Activation after repaired boot parameters requires a restart; no live
+      GPU reset or automatic reboot is performed.
+
     ###2026.11.25
     - Fixed firmware extraction: CachyOS silently removed the pinned nvidia-utils
       package (serving an HTML page with a 200 status instead of a 404), which
@@ -159,6 +168,12 @@ notify=/usr/local/emhttp/webGui/scripts/notify
 # that restores the boot options would no longer be reachable.
 configured_boot=0
 grep -q 'gpu_unlock.targets=' /proc/cmdline 2>/dev/null && configured_boot=1
+# A managed installation remains installed even if an external boot edit
+# removed the target or activation is temporarily unavailable.
+managed_install=0
+if [ -f "$root/enabled" ] && [ -s "$root/boot-setup.json" ]; then
+  managed_install=1
+fi
 warn() {
   echo "$tag: $*" >&2
   logger -t "$tag" -- "$*" 2>/dev/null || true
@@ -174,7 +189,7 @@ normal_driver() {
 give_up() {
   warn "$1"
   normal_driver
-  if [ "$configured_boot" = 1 ]; then
+  if [ "$configured_boot" = 1 ] || [ "$managed_install" = 1 ]; then
     exit 0
   fi
   exit 1
@@ -207,8 +222,10 @@ if [ ! -f "$root/runtime/configure-boot.py" ] ||
     # resumes; the uninstaller will refuse until they are reconciled.
     warn "boot options differ from the recorded configuration; uninstall will refuse until they are restored"
   else
-    give_up "boot configuration validation failed; boot options not changed"
+    give_up "boot configuration validation failed; boot options not changed (see boot setup error above)"
   fi
+elif [ "$configured_boot" = 0 ]; then
+  warn "GPU Unlock boot options prepared; restart required for activation"
 fi
 if [ -f "$root/runtime/early-load.sh" ]; then
   bash "$root/runtime/early-load.sh" || normal_driver

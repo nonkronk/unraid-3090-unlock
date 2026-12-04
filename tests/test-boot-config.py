@@ -56,6 +56,75 @@ class BootConfigurationTests(unittest.TestCase):
         self.assertNotIn("Unraid OS (No GPU Unlock)", self.cfg.read_text())
         self.assertEqual(self.cfg.read_text(), ORIGINAL)
 
+    def test_reconciles_removed_target_and_preserves_new_boot_options(self):
+        import json
+        # Real-world failure: NVIDIA was already blacklisted before install.
+        original = ORIGINAL.replace("acpi_cpufreq", "acpi_cpufreq,nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm")
+        self.cfg.write_text(original)
+        boot.configure(self.cfg, self.sysfs, self.plugin)
+        extras = "usbcore.autosuspend=-1 nvme_core.default_ps_max_latency_us=0 pcie_aspm=off pcie_port_pm=off processor.nocst"
+        drift = self.cfg.read_text().replace(" gpu_unlock.targets=all", " " + extras, 1)
+        self.cfg.write_bytes(drift.replace("\n", "\r\n").encode())
+        self.assertIn("restart required", boot.configure(self.cfg, self.sysfs, self.plugin))
+        fixed = self.cfg.read_text()
+        self.assertEqual(fixed.count("gpu_unlock.targets=all"), 1)
+        self.assertEqual(fixed.count("label Unraid OS (No GPU Unlock)"), 1)
+        self.assertEqual(fixed.count(extras), 2)
+        saved = json.loads((self.plugin / "boot-setup.json").read_text())
+        self.assertEqual(Path(saved["backup"]).read_text(), drift)
+        self.assertTrue(Path(saved["backup"]).with_suffix(".json").is_file())
+        self.assertIn("already configured", boot.configure(self.cfg, self.sysfs, self.plugin))
+        self.assertEqual(self.cfg.read_text(), fixed)
+        boot.disable(self.cfg, self.plugin)
+        self.assertEqual(self.cfg.read_text(), original.replace("mitigations=auto", "mitigations=auto " + extras, 1))
+
+    def test_reconciles_added_options_and_blacklist_drift(self):
+        boot.configure(self.cfg, self.sysfs, self.plugin)
+        drift = self.cfg.read_text().replace(
+            "acpi_cpufreq,nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm",
+            "acpi_cpufreq,other_driver,nvidia", 1).replace(
+            "mitigations=auto", "mitigations=off", 1)
+        self.cfg.write_text(drift)
+        self.assertIn("Reconciled", boot.configure(self.cfg, self.sysfs, self.plugin))
+        self.assertIn("other_driver,nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm",
+                      self.cfg.read_text())
+        boot.disable(self.cfg, self.plugin)
+        self.assertEqual(self.cfg.read_text(), ORIGINAL.replace(
+            "acpi_cpufreq mitigations=auto", "acpi_cpufreq,other_driver mitigations=off"))
+
+    def test_refuses_reconciliation_if_recovery_changed(self):
+        boot.configure(self.cfg, self.sysfs, self.plugin)
+        drift = self.cfg.read_text().replace(" gpu_unlock.targets=all", "", 1)
+        drift = drift.replace("append initrd=/bzroot modprobe.blacklist=acpi_cpufreq mitigations=auto",
+                              "append initrd=/bzroot modprobe.blacklist=acpi_cpufreq mitigations=off")
+        self.cfg.write_text(drift)
+        record = (self.plugin / "boot-setup.json").read_text()
+        with self.assertRaisesRegex(boot.SetupError, "fallback boot entry changed"):
+            boot.configure(self.cfg, self.sysfs, self.plugin)
+        self.assertEqual(self.cfg.read_text(), drift)
+        self.assertEqual((self.plugin / "boot-setup.json").read_text(), record)
+
+    def test_refuses_reconciliation_without_ownership_marker(self):
+        boot.configure(self.cfg, self.sysfs, self.plugin)
+        (self.plugin / "enabled").unlink()
+        drift = self.cfg.read_text().replace(" gpu_unlock.targets=all", "", 1)
+        self.cfg.write_text(drift)
+        with self.assertRaisesRegex(boot.SetupError, "ownership marker"):
+            boot.configure(self.cfg, self.sysfs, self.plugin)
+        self.assertEqual(self.cfg.read_text(), drift)
+
+    def test_refuses_invalid_explicit_target_and_duplicate_blacklist(self):
+        boot.configure(self.cfg, self.sysfs, self.plugin)
+        configured = self.cfg.read_text()
+        for drift in (
+            configured.replace("targets=all", "targets=0000:ff:00.0"),
+            configured.replace("targets=all", "targets=all modprobe.blacklist=foo"),
+        ):
+            self.cfg.write_text(drift)
+            with self.assertRaises(boot.SetupError):
+                boot.configure(self.cfg, self.sysfs, self.plugin)
+            self.assertEqual(self.cfg.read_text(), drift)
+
     def test_adopts_legacy_manual_setup_without_inventing_recovery(self):
         original = ORIGINAL.replace(
             "modprobe.blacklist=acpi_cpufreq mitigations=auto",
