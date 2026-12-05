@@ -25,8 +25,8 @@ class SetupError(Exception):
     pass
 
 
-def host_gpu_addresses(pci_root: Path) -> list[str]:
-    """Find host-managed NVIDIA display adapters; upstream decides chip support."""
+def boot_candidate_addresses(pci_root: Path) -> list[str]:
+    """Find NVIDIA display adapters for future boot configuration, not live binding."""
     found = []
     for slot in sorted(pci_root.iterdir()):
         try:
@@ -38,14 +38,17 @@ def host_gpu_addresses(pci_root: Path) -> list[str]:
             if not re.fullmatch(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]", slot.name):
                 continue
             driver = slot / "driver"
-            if driver.is_symlink() and driver.resolve().name != "nvidia":
-                # Never change devices reserved for VFIO or another driver.
+            if driver.is_symlink() and driver.resolve().name not in ("nvidia", "vfio-pci"):
+                # VFIO can be a temporary binding from a running VM. Recording
+                # a future boot target does not unbind it; the early loader
+                # and upstream module still refuse to unlock bound devices.
+                # Continue rejecting devices owned by other drivers.
                 continue
             found.append(slot.name.lower())
         except (OSError, UnicodeError):
             continue
     if not found:
-        raise SetupError("No host-managed NVIDIA display GPU found")
+        raise SetupError("No eligible NVIDIA display GPU found")
     return found
 
 
@@ -153,7 +156,7 @@ def reconcile_owned_entry(cfg: Path, plugin_root: Path, lines: list[str],
         raise SetupError("Ambiguous recorded or current GPU Unlock target")
     card = targets[0] if targets else old_targets[0]
     if not configured_target_valid(card, cards):
-        raise SetupError("GPU Unlock target does not match host-managed NVIDIA GPUs")
+        raise SetupError("GPU Unlock target does not match eligible NVIDIA display GPUs")
     if options == saved["configured_append"]:
         names = BLACKLIST_RE.findall(options)
         if len(names) != 1 or not all(n in names[0].split(",") for n in DRIVER_IDS):
@@ -213,7 +216,7 @@ def reconcile_owned_entry(cfg: Path, plugin_root: Path, lines: list[str],
 
 
 def configure(cfg: Path, pci_root: Path, plugin_root: Path) -> str:
-    cards = host_gpu_addresses(pci_root)
+    cards = boot_candidate_addresses(pci_root)
     card = "all"
     lines = cfg.read_text().splitlines(keepends=True)
     start, end = find_entry(lines, "Unraid OS")
@@ -231,7 +234,7 @@ def configure(cfg: Path, pci_root: Path, plugin_root: Path) -> str:
                                      line_idx, match, cards)
     if target:
         if len(target) != 1 or not configured_target_valid(target[0], cards):
-            raise SetupError("Existing GPU Unlock target does not match host-managed NVIDIA GPUs")
+            raise SetupError("Existing GPU Unlock target does not match eligible NVIDIA display GPUs")
         names = BLACKLIST_RE.findall(options)
         if len(names) != 1 or not all(n in names[0].split(",") for n in DRIVER_IDS):
             raise SetupError("Existing GPU Unlock boot line lacks NVIDIA blacklist")
@@ -283,7 +286,7 @@ def configure(cfg: Path, pci_root: Path, plugin_root: Path) -> str:
 
     updated = merge_options(options, card)
     backup = cfg.with_name("syslinux.cfg.before-gpu-unlock-" +
-                           datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S"))
+                           datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f"))
     with backup.open("x", encoding="utf-8") as saved:
         saved.writelines(lines)
         saved.flush()

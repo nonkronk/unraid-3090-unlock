@@ -9,7 +9,7 @@ An Unraid plugin for [Zagitta's GPU Unlock](https://github.com/Zagitta/gpu-unloc
 ## Requirements
 
 - An NVIDIA GA102 or GA104 GPU. The included module is built from upstream commit `649b36c`, which recognizes only those two chips. [Current upstream](https://github.com/Zagitta/gpu-unlock#tested-cards) adds GA103 and GA106, but this plugin does not ship that build yet.
-- Unraid with the NVIDIA Driver plugin and a GPU available to the host.
+- Unraid with the NVIDIA Driver plugin and a GPU available to the host at unlock time.
 - A `gpu_unlock.ko` module built for the **running Unraid kernel**.
 
 The plugin includes a prebuilt module for `6.18.58-Unraid` (Unraid 7.3.4). Other Unraid kernels can be tried with a matching source-built module.
@@ -24,6 +24,11 @@ The plugin includes a prebuilt module for `6.18.58-Unraid` (Unraid 7.3.4). Other
    ```
 
 3. Restart Unraid when convenient. The installer does not restart the server.
+
+Installation can prepare the next boot while a running VM has the GPU bound to
+VFIO. It does not detach the GPU or stop the VM. The unlock still requires the
+GPU to be unbound when the early loader runs; a device persistently reserved for
+VFIO at boot is skipped, not automatically reassigned.
 
 For a different kernel, first [build a matching module](docs/technical.md#build-for-another-unraid-kernel) and stage it at `/boot/config/plugins/RTX-3090-Unlock/payload/<kernel-release>/gpu_unlock.ko` before installation.
 
