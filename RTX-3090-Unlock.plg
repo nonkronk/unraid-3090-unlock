@@ -1,11 +1,18 @@
 <?xml version="1.0" standalone="yes"?>
 <PLUGIN name="RTX-3090-Unlock"
         author="nonkronk"
-        version="2026.12.04a"
+        version="2026.12.06"
         pluginURL="https://raw.githubusercontent.com/nonkronk/unraid-3090-unlock/main/RTX-3090-Unlock.plg"
         support="https://github.com/nonkronk/unraid-3090-unlock/issues"
         icon="RTX-3090-Unlock.png">
   <CHANGES>
+    ###2026.12.06
+    - Allow next-boot configuration while the GPU is passed through to a VM.
+      Never detach a running GPU; persistent VFIO bindings remain ineligible
+      for the actual unlock.
+    - Include the precise boot validation error in syslog and notifications.
+    - Avoid backup filename collisions during rapid uninstall/reinstall.
+
     ###2026.12.04a
     - Report a successful install awaiting restart as an informational
       "GPU Unlock pending restart" notification, not an activation failure.
@@ -229,16 +236,27 @@ if [ ! -f "$root/runtime/prepare-firmware.sh" ] ||
    ! bash "$root/runtime/prepare-firmware.sh"; then
   give_up "local firmware setup failed; boot options not changed"
 fi
-if [ ! -f "$root/runtime/configure-boot.py" ] ||
-   ! python3 "$root/runtime/configure-boot.py"; then
+boot_setup_output=""
+if [ ! -f "$root/runtime/configure-boot.py" ]; then
+  boot_setup_output="boot configuration helper missing"
+  boot_setup_status=1
+else
+  boot_setup_status=0
+  boot_setup_output=$(python3 "$root/runtime/configure-boot.py" 2>&1) || boot_setup_status=$?
+fi
+if [ "$boot_setup_status" -ne 0 ]; then
+  # Unraid may hide the helper's stderr and only show '/bin/bash returned 1'.
+  # Persist the exact reason through the existing syslog/notification path.
+  boot_setup_output=${boot_setup_output:-"boot setup helper returned $boot_setup_status"}
   if [ "$configured_boot" = 1 ]; then
     # Boot options were changed outside the plugin. Keep running so NVIDIA
     # resumes; the uninstaller will refuse until they are reconciled.
-    warn "boot options differ from the recorded configuration; uninstall will refuse until they are restored"
+    warn "boot configuration validation failed: $boot_setup_output"
   else
-    give_up "boot configuration validation failed; boot options not changed (see boot setup error above)"
+    give_up "boot configuration validation failed: $boot_setup_output"
   fi
 elif [ "$configured_boot" = 0 ]; then
+  [ -z "$boot_setup_output" ] || echo "$boot_setup_output"
   report normal "GPU Unlock pending restart" "Plugin installed; boot options prepared. Restart into the default Unraid OS entry to attempt activation. The running GPU has not been changed."
   exit 0
 fi

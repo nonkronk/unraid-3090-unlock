@@ -33,6 +33,7 @@ SH
 cat >> "$work/bin/modinfo" <<'SH'
 echo "6.18.58-Unraid SMP preempt mod_unload"
 SH
+printf 'if [[ "${PYTHON_EXIT:-0}" != 0 ]]; then echo "specific boot validation error" >&2; fi\n' >> "$work/bin/python3"
 printf 'exit "${PYTHON_EXIT:-0}"\n' >> "$work/bin/python3"
 cat >> "$work/bin/dmesg" <<'SH'
 if [[ "${UNLOCK_CONFIRMED:-0}" == 1 ]]; then
@@ -89,6 +90,8 @@ PYTHON_EXIT=1 run 'initrd=/bzroot' 1
 [[ $status -ne 0 ]]
 ! grep -q early-load "$work/calls"
 grep -q '^notify .*GPU Unlock setup failed.*-i warning' "$work/calls"
+grep -q '^logger .*specific boot validation error' "$work/calls"
+grep -q '^notify .*specific boot validation error' "$work/calls"
 
 # Managed install with target removed: retain registration even if repair fails.
 PYTHON_EXIT=1 run 'initrd=/bzroot' 1 1

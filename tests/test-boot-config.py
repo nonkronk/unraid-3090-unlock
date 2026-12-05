@@ -199,13 +199,40 @@ class BootConfigurationTests(unittest.TestCase):
         self.assertIn("gpu_unlock.targets=all", self.cfg.read_text())
         self.assertTrue((self.plugin / "enabled").exists())
 
-    def test_vfio_owned_card_rejected(self):
+    def test_install_while_gpu_passed_through_preserves_binding_and_rollback(self):
         driver = Path(self.temp.name) / "vfio-pci"
         driver.mkdir()
-        (self.sysfs / "0000:0a:00.0" / "driver").symlink_to(driver)
-        with self.assertRaises(boot.SetupError):
-            boot.configure(self.cfg, self.sysfs, self.plugin)
-        self.assertEqual(self.cfg.read_text(), ORIGINAL)
+        card = self.sysfs / "0000:0a:00.0"
+        (card / "class").write_text("0x030000")
+        (card / "driver").symlink_to(driver)
+        # The reported host already had an NVIDIA blacklist before installing.
+        original = ORIGINAL.replace("acpi_cpufreq", "acpi_cpufreq,nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm")
+        self.cfg.write_text(original)
+        self.assertIn("restart required", boot.configure(self.cfg, self.sysfs, self.plugin))
+        configured = self.cfg.read_text()
+        self.assertEqual(configured.count("gpu_unlock.targets=all"), 1)
+        self.assertIn("already configured", boot.configure(self.cfg, self.sysfs, self.plugin))
+        self.assertEqual(self.cfg.read_text(), configured)
+        self.assertEqual((card / "driver").resolve(), driver.resolve())
+        self.assertIn("restored", boot.disable(self.cfg, self.plugin))
+        self.assertEqual(self.cfg.read_text(), original)
+        self.assertEqual((card / "driver").resolve(), driver.resolve())
+        self.assertIn("restart required", boot.configure(self.cfg, self.sysfs, self.plugin))
+        self.assertEqual((card / "driver").resolve(), driver.resolve())
+
+    def test_vfio_audio_only_and_other_driver_rejected(self):
+        card = self.sysfs / "0000:0a:00.0"
+        for driver_name, pci_class in (("vfio-pci", "0x040300"), ("nouveau", "0x030000")):
+            with self.subTest(driver=driver_name, pci_class=pci_class):
+                driver = Path(self.temp.name) / driver_name
+                driver.mkdir()
+                (card / "class").write_text(pci_class)
+                (card / "driver").symlink_to(driver)
+                with self.assertRaises(boot.SetupError):
+                    boot.configure(self.cfg, self.sysfs, self.plugin)
+                self.assertEqual(self.cfg.read_text(), ORIGINAL)
+                self.assertFalse((self.plugin / "enabled").exists())
+                (card / "driver").unlink()
 
     def test_default_boot_entry_required(self):
         self.cfg.write_text(ORIGINAL.replace("  menu default\n", ""))
